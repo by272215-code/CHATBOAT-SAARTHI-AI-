@@ -9,7 +9,7 @@
 ### Key Highlights
 - 🤖 Powered by Gemini 2.5 Flash
 - ⚡ Fast and real-time responses
-- 🐍 Built with Python
+- 🐍 Built with Python 
 - 🧠 AI-driven conversational experience
 - 📚 Easy to understand and customize
 - 🚀 Perfect for learning AI API integration
