@@ -1,0 +1,8 @@
+flask
+gunicorn
+google-genai
+python-dotenv
+pillow
+reportlab
+sympy
+requests
