@@ -1,5 +1,0 @@
-Flask
-google-genai
-python-dotenv
-Pillow
-reportlab
