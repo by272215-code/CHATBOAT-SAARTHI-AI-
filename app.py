@@ -35,6 +35,9 @@ load_dotenv()
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "saarthi-secret-change-this")
+app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 
 # Initialize Saarthi AI Chat History Database
 init_db()
@@ -45,9 +48,10 @@ init_user_memory()
 # FOLDERS
 # =====================================================
 
-UPLOAD_FOLDER = "uploads"
+_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+UPLOAD_FOLDER = os.path.join(_BASE_DIR, "uploads")
 
-GENERATED_FOLDER = os.path.join("static", "generated")
+GENERATED_FOLDER = os.path.join(_BASE_DIR, "static", "generated")
 PDF_FOLDER = os.path.join(GENERATED_FOLDER, "pdf")
 FLOWCHART_FOLDER = os.path.join(GENERATED_FOLDER, "flowcharts")
 IMAGE_FOLDER = os.path.join(GENERATED_FOLDER, "images")
@@ -300,7 +304,7 @@ OTP_SEND_WINDOW = 900
 
 
 def _otp_db():
-    conn = sqlite3.connect("saarthi_history.db")
+    conn = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "saarthi_history.db"))
     conn.row_factory = sqlite3.Row
     conn.execute("""
         CREATE TABLE IF NOT EXISTS otp_codes (
@@ -640,6 +644,42 @@ def _add_otp_links(response):
     return response
 
 
+@app.after_request
+def _add_pwa_head(response):
+    """Manifest + icon links in every HTML page head.
+
+    Without these Chrome shows a grey letter shortcut instead of
+    the Saarthi icon when the site is installed on a phone.
+    Idempotent: skipped when the page already links a manifest.
+    """
+    try:
+        if response.status_code != 200 or response.direct_passthrough:
+            return response
+        if "text/html" not in (response.content_type or "").lower():
+            return response
+        html = response.get_data(as_text=True)
+        lower = html.lower()
+        if 'rel="manifest"' in lower or "rel='manifest'" in lower:
+            return response
+        head = (
+            '<link rel="manifest" href="/manifest.json">'
+            '<link rel="icon" type="image/png" sizes="192x192"'
+            ' href="/static/icon-192.png">'
+            '<link rel="apple-touch-icon"'
+            ' href="/static/icon-192.png">'
+            '<meta name="theme-color" content="#0f172a">'
+            '<meta name="mobile-web-app-capable" content="yes">')
+        if "</head>" in lower:
+            index = lower.index("</head>")
+            html = html[:index] + head + html[index:]
+        else:
+            html = head + html
+        response.set_data(html)
+    except Exception:
+        pass
+    return response
+
+
 # =====================================================
 # LOGIN / REGISTER / LOGOUT
 # =====================================================
@@ -649,7 +689,8 @@ def require_login():
     allowed = {"login_page", "register_page", "guest_page", "static",
                "forgot_password_page", "reset_password_page",
                "otp_login_page", "otp_login_verify_page",
-               "service_worker", "push_public_key"}
+               "service_worker", "push_public_key",
+               "pwa_manifest"}
     if request.endpoint not in allowed and "user_id" not in session:
         if request.path.startswith(("/chat", "/history", "/push-", "/schedule-")):
             return jsonify({"reply": "Please login first."}), 401
@@ -773,7 +814,7 @@ def chat():
         if not chat_id:
             chat_id = str(uuid.uuid4())
 
-        create_chat(chat_id)
+        create_chat(chat_id, session.get("user_id", ""))
 
         # ---------------------------------------------
         # IMAGE UPLOAD
@@ -812,7 +853,7 @@ def chat():
             }), 400
 
         # Load previous messages for Gemini context
-        saved_chat = get_chat(chat_id)
+        saved_chat = get_chat(chat_id, session.get("user_id", ""))
         history = []
 
         if saved_chat:
@@ -1112,7 +1153,7 @@ def chat():
 @app.route("/history", methods=["GET"])
 def chat_history():
     search = request.args.get("search", "")
-    chats = list_chats(search=search)
+    chats = list_chats(search=search, user_id=session.get("user_id", ""))
 
     return jsonify({
         "chats": chats
@@ -1121,7 +1162,7 @@ def chat_history():
 
 @app.route("/history/<chat_id>", methods=["GET"])
 def load_chat_history(chat_id):
-    chat = get_chat(chat_id)
+    chat = get_chat(chat_id, session.get("user_id", ""))
 
     if not chat:
         return jsonify({
@@ -1139,7 +1180,7 @@ def load_chat_history(chat_id):
 
 @app.route("/history/<chat_id>", methods=["DELETE"])
 def remove_chat_history(chat_id):
-    delete_chat(chat_id)
+    delete_chat(chat_id, session.get("user_id", ""))
 
     return jsonify({
         "success": True,
@@ -1862,7 +1903,7 @@ def run_code():
     code = clean_runnable_code(str(data.get("code", ""))[:10000])
     blocked = ["import os", "import sys", "import subprocess",
                "import shutil", "import socket", "open(",
-               "__import__", "eval(", "exec("]
+               "__import__", "eval(", "exec(", "importlib", "pathlib", "__class__", "__subclasses__", "getattr(", "globals(", "compile(", "input("]
     if any(word in code for word in blocked):
         return jsonify({"output": "This code is blocked for safety. "
                         "File, system and network code cannot be run here."})
@@ -3523,6 +3564,17 @@ def _restore_scheduled_reminders():
             future.append(item)
             _arm_reminder_timer(item["id"], item["task"], item["timestamp"])
     _push_write_json(_PUSH_REMINDERS_FILE, future)
+
+
+@app.route("/manifest.json")
+def pwa_manifest():
+    from flask import send_from_directory
+    response = send_from_directory(
+        os.path.join(_BASE_DIR, "static"), "manifest.json",
+        mimetype="application/manifest+json",
+    )
+    response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 @app.route("/sw.js")
